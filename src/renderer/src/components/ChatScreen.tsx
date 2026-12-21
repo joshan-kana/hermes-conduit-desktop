@@ -811,6 +811,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
       // Docked, the chat is watched while its pane is on screen and the main window is in front, wherever its focus is.
       if (docked ? paneShown.current && (await window.conduit.pageWatched()) : document.hasFocus() && !document.hidden) return
       const n = showSpec(spec)
+      if (!n) return
       const ref = chatRef.current
       trackNotification(n, {
         tag: spec.tag,

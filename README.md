@@ -233,12 +233,13 @@ Conduit remembers the sign-in, with its password or token encrypted by the
 Mac's Keychain or Windows' own encryption. Add more Hermes hosts with
 **Add another Hermes…** in Settings > Connection.
 
-Each Hermes can also have a window of its own, with the whole app on it:
-choose **New Window** in the tray or press Ctrl+Shift+N (Cmd+Shift+N on a
-Mac), then the window button beside a Hermes in the list. Conduit keeps up to
-twelve Hermes connected at once, and the windows open again where they were
-after you quit, as chat windows do. Quick Ask and the Live Call shortcuts go to
-the Hermes of the window you used last.
+Any Hermes can have a window of its own, the one the main window shows
+included: choose **New Window** in the tray or press Ctrl+Shift+N
+(Cmd+Shift+N on a Mac) for another window on the Hermes in front, or the
+window button beside another Hermes in the Hermes list. A Hermes can have
+several windows, and they open again where they were after you quit, as chat
+windows do. Conduit keeps up to twelve Hermes connected at once. Quick Ask
+and the Live Call shortcuts go to the Hermes of the window you used last.
 
 The free [Conduit plugin](https://github.com/kaishi00/hermes-conduit-notifier)
 on your Hermes host adds notifications, live voice calls, Pulse and the rest

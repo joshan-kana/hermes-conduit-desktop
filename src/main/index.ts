@@ -181,7 +181,7 @@ import { cleanChanges, type DraftChange } from '../shared/composerDrafts'
 import { checkForUpdates, downloadUpdate, installUpdate, setAutoUpdate, startUpdates, updateState } from './updates'
 import { applyOverlay, cleanCount, cleanImage, setAppBadge } from './appBadge'
 import { createDashboardWindow, readOpenDashboardWindows, writeOpenDashboardWindows } from './dashboardWindows'
-import { dashboardWindowFor, dashboardWindowsDue, keptWaitsCounted, dashboardWindowsForNextLaunch, windowsWaiting, type DashboardReopen } from '../shared/dashboardWindows'
+import { dashboardWindowOpens, dashboardWindowsDue, keptWaitsCounted, dashboardWindowsForNextLaunch, lastFocusedWindowFor, newWindowHostFor, windowsWaiting, type AppWindowFocus, type DashboardReopen } from '../shared/dashboardWindows'
 
 const isMac = process.platform === 'darwin'
 /** No input for this long and Conduit isn't in use here (state/computerInUse). */
@@ -255,8 +255,15 @@ function sendCommand(action: MenuAction): void {
  * shortcuts and Quick Ask go to its Hermes, as the person was just there.
  */
 let frontWindow: BrowserWindow | null = null
+/** When each app window was last in front (a higher mark is more recent): its Hermes' notifications and chats follow it. */
+const windowFocusMark = new WeakMap<BrowserWindow, number>()
+let windowFocusSeq = 0
 function noteFront(window: BrowserWindow): void {
-  window.on('focus', () => (frontWindow = window))
+  window.on('focus', () => {
+    windowFocusMark.set(window, ++windowFocusSeq)
+    frontWindow = window
+    refreshNotifyOwnership()
+  })
   window.on('closed', () => {
     if (frontWindow === window) frontWindow = null
   })
@@ -294,7 +301,9 @@ function sendToFront(action: MenuAction): void {
 function toggleQuickAsk(): void {
   quickAsk.toggle(contents => {
     const front = frontDashboardWindow()
-    aimQuickAsk(contents, front ? (windowHosts.get(front.webContents.id) ?? null) : null)
+    const host = front ? (windowHosts.get(front.webContents.id) ?? null) : null
+    // A dashboard window on the Hermes the main window shows asks its Hermes, as the main window's own Quick Ask does.
+    aimQuickAsk(contents, host && host !== shownHost ? host : null)
   })
 }
 
@@ -378,6 +387,7 @@ const tray = new ConduitTray({
   window: () => mainWindow,
   showWindow,
   command: sendCommand,
+  newWindow: () => void newWindowForFront(),
   quit: () => app.quit(),
   installUpdate: () => restartToUpdate()
 })
@@ -413,11 +423,12 @@ const windowHosts = new Map<number, string>()
  */
 const dockedChats = new Set<number>()
 /**
- * Each dashboard window (the whole app on another saved Hermes, main/dashboardWindows.ts) by its Hermes, and their
- * pages' webContents ids. A dashboard window reads through its Hermes' kept connection, as a chat window on it does,
- * and hears every event of it, as the main window hears the one on screen's.
+ * Each dashboard window (the whole app on one saved Hermes, main/dashboardWindows.ts) by its page's webContents id,
+ * and their pages' webContents ids: a Hermes can have several windows, the one the main window shows included. A
+ * dashboard window reads through its Hermes' kept connection, or the main window's connection when it is the Hermes
+ * on screen, and hears every event of it, as the main window hears the one on screen's.
  */
-const dashboardBrowsers = new Map<string, BrowserWindow>()
+const dashboardBrowsers = new Map<number, BrowserWindow>()
 const dashboardPages = new Set<number>()
 /** Each dashboard window's own tray count and app badge, by its page's webContents id, and the main window's tray count. */
 const dashboardCounts = new Map<number, { waiting: number; badge: number }>()
@@ -428,6 +439,68 @@ let shownHost: string | null = null
 function farHost(contentsId: number): string | null {
   const host = dockedChats.has(contentsId) ? dockedHost(contentsId) : windowHosts.get(contentsId)
   return host && host !== shownHost ? host : null
+}
+
+/** The Hermes each open dashboard window is on, one entry per window (a Hermes can appear several times). */
+function pinnedWindowHosts(): string[] {
+  return [...dashboardBrowsers.keys()].flatMap(id => {
+    const host = windowHosts.get(id)
+    return host ? [host] : []
+  })
+}
+
+/** The saved Hermes with a dashboard window open, once each. */
+function pinnedHosts(): string[] {
+  return [...new Set(pinnedWindowHosts())]
+}
+
+/** The app windows: the main window on the Hermes it shows (while it shows one), and each dashboard window on its own. */
+function focusedAppWindows(): AppWindowFocus[] {
+  const windows: AppWindowFocus[] = []
+  if (mainWindow && !mainWindow.isDestroyed() && shownHost) {
+    windows.push({ id: mainWindow.webContents.id, host: shownHost, focusedAt: windowFocusMark.get(mainWindow) ?? 0 })
+  }
+  for (const [id, window] of dashboardBrowsers) {
+    if (window.isDestroyed()) continue
+    const host = windowHosts.get(id)
+    if (host) windows.push({ id, host, focusedAt: windowFocusMark.get(window) ?? 0 })
+  }
+  return windows
+}
+
+/** The dashboard window on `host` the user used last, if one is open on it. */
+function lastDashboardWindowFor(host: string): BrowserWindow | undefined {
+  let id: number | null = null
+  let best = 0
+  for (const window of focusedAppWindows()) {
+    if (window.host !== host || !dashboardBrowsers.has(window.id)) continue
+    if (id === null || window.focusedAt > best) {
+      id = window.id
+      best = window.focusedAt
+    }
+  }
+  return id === null ? undefined : dashboardBrowsers.get(id)
+}
+
+/**
+ * Which app window raises a Hermes' notifications has changed: only the one on it the user used last does, beside
+ * any chat window's own chat. Each app window is told whether it is that window, only when that changes.
+ */
+const notificationOwners = new Map<number, boolean>()
+function refreshNotifyOwnership(): void {
+  const windows = focusedAppWindows()
+  const owners = new Map<number, boolean>()
+  for (const window of windows) owners.set(window.id, lastFocusedWindowFor(window.host, windows) === window.id)
+  // The main window with no Hermes on screen raises whatever notifications there are, as it always did.
+  if (mainWindow && !mainWindow.isDestroyed() && !owners.has(mainWindow.webContents.id)) owners.set(mainWindow.webContents.id, true)
+  for (const [id, owned] of owners) {
+    if (notificationOwners.get(id) === owned) continue
+    const contents = webContents.fromId(id)
+    if (!contents || contents.isDestroyed()) continue
+    notificationOwners.set(id, owned)
+    contents.send(IPC.notifyOwnership, owned)
+  }
+  for (const id of [...notificationOwners.keys()]) if (!owners.has(id)) notificationOwners.delete(id)
 }
 /**
  * A docked chat's dashboard, read from its address as it is now (its first
@@ -532,8 +605,12 @@ function watchStudioChats(window: BrowserWindow): void {
 /** A gateway event (or the pending requests) to the windows that read it, each cloned once per window it goes to (desktop#200). */
 function sendGatewayEvent(channel: string, payload: unknown, sessionId?: string): void {
   for (const window of BrowserWindow.getAllWindows()) {
-    if (window.isDestroyed() || isWakeListener(window) || farHost(window.webContents.id)) continue
-    if (channel === IPC.event && window !== mainWindow && !eventRouter.wants(window.webContents.id, sessionId)) continue
+    if (window.isDestroyed() || isWakeListener(window)) continue
+    const id = window.webContents.id
+    if (farHost(id)) continue
+    // The main window and a dashboard window on the Hermes it shows get every event: their lists, notifications,
+    // titles and docks read them, as the main window's do.
+    if (channel === IPC.event && window !== mainWindow && !dashboardPages.has(id) && !eventRouter.wants(id, sessionId)) continue
     window.webContents.send(channel, payload)
   }
   for (const page of shownDockedPages()) {
@@ -715,17 +792,19 @@ function writeWindowsForNextLaunch(): void {
 let dashboardReopenWaiting: DashboardReopen[] | null = null
 
 function dashboardWindowsWaiting(): DashboardReopen[] {
-  dashboardReopenWaiting ??= reopenChatWindowsOn() ? readOpenDashboardWindows(MAX_KEPT) : []
+  dashboardReopenWaiting ??= reopenChatWindowsOn() ? readOpenDashboardWindows() : []
   return dashboardReopenWaiting
 }
 
 function dashboardWindowsToKeep(): DashboardReopen[] {
   if (!reopenChatWindowsOn()) return []
-  const open = [...dashboardBrowsers].flatMap(([url, window]) => {
+  const open = [...dashboardBrowsers].flatMap(([id, window]) => {
+    const url = windowHosts.get(id)
+    if (!url) return []
     const place = placeNow(window)
     return [{ url, ...(place ? { place } : {}) }]
   })
-  return dashboardWindowsForNextLaunch(open, dashboardWindowsWaiting(), savedUrls(), MAX_KEPT)
+  return dashboardWindowsForNextLaunch(open, dashboardWindowsWaiting(), savedUrls())
 }
 
 function reopenWaitingDashboardWindows(): void {
@@ -733,7 +812,7 @@ function reopenWaitingDashboardWindows(): void {
   const waiting = dashboardWindowsWaiting()
   if (!waiting.length) return
   dashboardReopenWaiting = []
-  for (const entry of dashboardWindowsDue(waiting, shownHost, savedUrls())) openDashboardWindow(entry.url, entry.place)
+  for (const entry of dashboardWindowsDue(waiting, savedUrls())) openDashboardWindow(entry.url, entry.place)
   rememberChatWindowsSoon()
 }
 
@@ -826,7 +905,7 @@ function closeStrandedChatWindows(): void {
  * (a dashboard window's, a chat window's), through its kept connection (issue 1823).
  */
 function hostPageDashboard(key: string): ShownDashboard | null {
-  const url = hostPageHost(key, shownHost, new Set([...dashboardBrowsers.keys(), ...windowHosts.values()]))
+  const url = hostPageHost(key, shownHost, new Set([...pinnedHosts(), ...windowHosts.values()]))
   if (!url) return null
   const through = url === shownHost ? connection : keptHosts.connection(url)
   return through ? { url, pageRequest: (path, method, headers, body, signal) => through.pageRequest(path, method, headers, body, signal) } : null
@@ -852,49 +931,37 @@ function keptShownTo(contentsId: number, hosts: KeptHost[]): KeptHost[] {
 }
 
 /**
- * Open in New Window on a saved Hermes (Eric, 2026-12-06): the whole app on it in a window of its own, kept connected
- * beside the one on screen while that window is open. The one on screen brings the main window forward, and one with
- * a window brings that one; false for a Hermes that isn't saved, or once the kept cap is full.
+ * Open in New Window / New Window on a saved Hermes: the whole app on it in a new window of its own, kept connected
+ * beside the one on screen while that window is open. A Hermes may already have windows, the main window's own
+ * included — a Hermes can have several — so asking again opens another. False for a Hermes that isn't saved, when the
+ * main window has no Hermes on screen, or when the Hermes kept connected for windows would pass the cap.
  */
 function openDashboardWindow(url: string, reopen?: WindowPlace): boolean {
-  const where = dashboardWindowFor(url, { shown: shownHost, open: [...dashboardBrowsers.keys()], saved: savedUrls() })
-  if (where === 'main') {
-    showWindow()
-    return true
-  }
-  const had = dashboardBrowsers.get(url)
-  if (where === 'existing' && had && !had.isDestroyed()) {
-    if (had.isMinimized()) had.restore()
-    had.show()
-    had.focus()
-    return true
-  }
-  // One whose window is already gone (closing) opens a new one.
-  if (where === 'existing') dashboardBrowsers.delete(url)
-  else if (where !== 'new') return false
   if (!shownHost) return false
-  // Dashboard windows come before the combined group in what's kept, so only their own count is capped.
-  if (dashboardBrowsers.size >= MAX_KEPT) return false
+  if (!dashboardWindowOpens(url, { shown: shownHost, saved: savedUrls(), open: pinnedWindowHosts(), cap: MAX_KEPT })) return false
   const label = (hostStore.list?.() ?? []).find(h => h.url === url)?.name
   const window = createDashboardWindow(url, label, reopen)
   const id = window.webContents.id
   window.on('closed', () => {
-    if (dashboardBrowsers.get(url) === window) dashboardBrowsers.delete(url)
+    dashboardBrowsers.delete(id)
     dashboardPages.delete(id)
     dashboardCounts.delete(id)
+    notificationOwners.delete(id)
     showWindowsWaiting()
-    // Quick Ask on this Hermes goes back to the main window's.
+    refreshNotifyOwnership()
+    // Quick Ask on a Hermes that no longer has a window goes back to the main window's.
     const asking = quickAsk.contents()
-    if (asking && windowHosts.get(asking.id) === url) aimQuickAsk(asking, null)
+    if (asking && windowHosts.get(asking.id) === url && !lastDashboardWindowFor(url)) aimQuickAsk(asking, null)
     keptHosts.sync(connection.current())
     rememberChatWindowsSoon()
   })
-  dashboardBrowsers.set(url, window)
+  dashboardBrowsers.set(id, window)
   dashboardPages.add(id)
   windowHosts.set(id, url)
   noteFront(window)
   watchDockedChats(window)
   keptHosts.sync(connection.current())
+  refreshNotifyOwnership()
   rememberChatWindowsSoon()
   return true
 }
@@ -906,31 +973,51 @@ function savedUrls(): string[] {
 
 /**
  * The tray's count and the app badge sum every window's (stage 2b): the main window's, and each dashboard window's
- * own but for a Hermes the main window already counts. The main window adds the badge's share, as it draws the number.
+ * own but for the Hermes on screen and any combined one live beside it, which the main window counts already. A
+ * Hermes with several windows counts once (windowsWaiting).
  */
 function showWindowsWaiting(): void {
-  // The main window's Needs you counts a combined Hermes only while its kept connection is live.
+  // The main window's Needs you counts the Hermes on screen and each combined Hermes only while its kept connection is live.
   const live = new Set(keptHosts.list().filter(h => keptWaitsCounted(h.state)).map(h => h.url))
   const combined = (hostStore.list?.() ?? []).filter(h => h.combined && live.has(h.url)).map(h => h.url)
+  const countedByMain = [...(shownHost ? [shownHost] : []), ...combined]
   const counts = [...dashboardCounts].flatMap(([id, count]) => {
     const host = windowHosts.get(id)
     return host ? [{ host, ...count }] : []
   })
-  const extra = windowsWaiting(counts, combined)
+  const extra = windowsWaiting(counts, countedByMain)
   tray.setWaiting(mainWaiting + extra.waiting)
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.windowsBadge, extra.badge)
 }
 
 /**
- * The main window switches to a Hermes (its menu, Settings, a phone's pairing): one with a window of its own comes
- * forward there instead, so a Hermes is never in two windows.
+ * The main window switches to a Hermes (its menu, Settings, a phone's pairing): one with a dashboard window of its own
+ * comes forward there instead; New Window is how another window is opened on a Hermes.
  */
 function switchMainWindow(url: string): boolean {
-  if (dashboardBrowsers.has(url)) {
-    openDashboardWindow(url)
+  if (url === shownHost) {
+    showWindow()
+    return false
+  }
+  const own = lastDashboardWindowFor(url)
+  if (own && !own.isDestroyed()) {
+    if (own.isMinimized()) own.restore()
+    own.show()
+    own.focus()
     return false
   }
   return connection.switchHost(url, taken => keptHosts.take(taken))
+}
+
+/** New Window from the tray, the File menu or a shortcut: another window on the Hermes in front's, else the one used last. */
+function newWindowForFront(): boolean {
+  const focused = BrowserWindow.getFocusedWindow()
+  const host = newWindowHostFor({
+    focusedId: focused && !focused.isDestroyed() ? focused.webContents.id : null,
+    windows: focusedAppWindows(),
+    shownHost
+  })
+  return !!host && openDashboardWindow(host)
 }
 
 /** Whether the Hermes on screen was open since it came on screen, and since when it's been down (downHostMove.ts). */
@@ -962,7 +1049,7 @@ function moveOffDownHost(): void {
     downSince: shownDownSince,
     now: Date.now(),
     combined: (hostStore.list?.() ?? []).filter(h => h.combined).map(h => h.url),
-    windowed: [...dashboardBrowsers.keys()],
+    windowed: pinnedHosts(),
     keptOpen: url => keptHosts.connection(url)?.current().phase === 'open'
   })
   if (!next) return
@@ -974,10 +1061,14 @@ function moveOffDownHost(): void {
   switchMainWindow(next.open)
 }
 
-/** The dashboard windows whose Hermes is no longer kept (the one on screen signed out or locked, or it was removed) close. */
+/** The dashboard windows whose Hermes is no longer on screen or kept (it signed out, locked, or was removed) close. */
 function closeStrandedDashboardWindows(): void {
-  const kept = shownHost ? keptHosts.wanted(shownHost) : []
-  for (const [url, window] of dashboardBrowsers) if (!kept.includes(url) && !window.isDestroyed()) window.close()
+  const kept = shownHost ? [shownHost, ...keptHosts.wanted(shownHost)] : []
+  for (const [id, window] of dashboardBrowsers) {
+    const url = windowHosts.get(id)
+    if (url && kept.includes(url)) continue
+    if (!window.isDestroyed()) window.close()
+  }
 }
 
 /** The shared browser beside the chat: its pages, its windows' calls and the bot's side (sharedBrowserApp.ts). */
@@ -1027,7 +1118,7 @@ const keptHosts: KeptHosts = new KeptHosts({
   store: hostStore,
   cloudGrant,
   createSocket,
-  windowed: () => [...dashboardBrowsers.keys()],
+  windowed: () => pinnedHosts(),
   onChange: hosts => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) window.webContents.send(IPC.keptHostsChanged, keptShownTo(window.webContents.id, hosts))
@@ -1088,6 +1179,7 @@ const connection = new Connection({
       // The one left is dialed again beside the new one: its windows wait for it, and its kept connection tells them once it's open.
       if (before) sendToFarWindows(before, IPC.statusChanged, { phase: 'connecting', url: before } satisfies ConnectionStatus)
     }
+    refreshNotifyOwnership()
   },
   onEvent: (event: GatewayEventMessage) => {
     if (shownHost) sharedBrowser.event(shownHost, event)
@@ -1342,9 +1434,9 @@ function registerIpc(): void {
     callingPages.add(id)
     event.sender.once('destroyed', () => callingPages.delete(id))
   })
-  // New Window and Settings from a dashboard window are the main window's: it comes forward and does them there.
+  // Settings from a dashboard window is the main window's: it comes forward and opens it there.
   ipcMain.on(IPC.toMainWindow, (_event, action: unknown) => {
-    if (action !== 'new-window' && action !== 'settings') return
+    if (action !== 'settings') return
     showWindow()
     sendCommand(action)
   })
@@ -1561,9 +1653,10 @@ function registerIpc(): void {
   ipcMain.on(IPC.openChat, (event, chat: OpenChatRequest) => {
     if (!chat || typeof chat !== 'object') return
     quickAsk.hide()
-    // A chat on a Hermes with a window of its own opens there (Quick Ask's Open in Conduit on it, a chat window's Open in Main Window).
+    // A chat on another Hermes with a dashboard window of its own opens in the one of its windows used last (Quick
+    // Ask's Open in Conduit on it, a chat window's Open in Main Window); the Hermes on screen opens in the main window.
     const host = (typeof chat?.host === 'string' && chat.host) || farHost(event.sender.id)
-    const own = host ? dashboardBrowsers.get(host) : undefined
+    const own = host && host !== shownHost ? lastDashboardWindowFor(host) : undefined
     if (own && !own.isDestroyed()) {
       if (own.isMinimized()) own.restore()
       own.show()
@@ -1920,6 +2013,19 @@ function registerIpc(): void {
   ipcMain.handle(IPC.signOut, event => (dashboardPages.has(event.sender.id) ? undefined : connection.signOut()))
   // Asked for from the main window's dashboard menu only.
   ipcMain.handle(IPC.openDashboardWindow, (event, url: unknown) => fromMain(event) && typeof url === 'string' && openDashboardWindow(url))
+  // New Window on the Hermes in front: the main window's shown one, or a dashboard window's own.
+  ipcMain.handle(IPC.newWindow, event => {
+    const host = newWindowHostFor({ focusedId: event.sender.id, windows: focusedAppWindows(), shownHost })
+    return !!host && openDashboardWindow(host)
+  })
+  // Whether this window is the one on its Hermes that notifies for it (the app window on it the user used last).
+  ipcMain.handle(IPC.ownsNotifications, event => {
+    const id = event.sender.id
+    const host = windowHosts.get(id) ?? (mainWindow && mainWindow.webContents.id === id ? shownHost : null)
+    if (!host) return true
+    const owner = lastFocusedWindowFor(host, focusedAppWindows())
+    return owner === null || owner === id
+  })
   ipcMain.handle(IPC.guestAvailable, () => guests.available)
   ipcMain.handle(IPC.guestOwners, () => guests.owners())
   ipcMain.handle(IPC.guestReadInvite, (_event, text: string) => guests.readInvite(String(text ?? '')))
@@ -1992,7 +2098,7 @@ function registerIpc(): void {
   })
   ipcMain.handle(IPC.removeHost, (event, url: unknown) => {
     if (typeof url !== 'string' || dashboardPages.has(event.sender.id)) return
-    dashboardBrowsers.get(url)?.close()
+    for (const [id, window] of [...dashboardBrowsers]) if (windowHosts.get(id) === url && !window.isDestroyed()) window.close()
     connection.removeHost(url)
   })
   ipcMain.handle(IPC.status, event => {
@@ -2671,9 +2777,14 @@ function railSectionLabel(section: RailSection): string {
 
 function macMenu(): Menu {
   const command = (action: MenuAction) => () => {
-    // A dashboard window in front takes its own commands (New Chat, Search, the sections…); New Window is the main window's.
+    // New Window opens another window on the Hermes in front (the main window's, or a dashboard window's own).
+    if (action === 'new-window') {
+      newWindowForFront()
+      return
+    }
+    // A dashboard window in front takes its own commands (New Chat, Search, the sections…).
     const front = BrowserWindow.getFocusedWindow()
-    if (action !== 'new-window' && front && !front.isDestroyed() && dashboardPages.has(front.webContents.id)) {
+    if (front && !front.isDestroyed() && dashboardPages.has(front.webContents.id)) {
       front.webContents.send(IPC.menu, action)
       return
     }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isPanePick, keepChatRef, notificationTitleFor, type ChatRef, placedNotification, plainLine, requestNotification, showNotification, showSpec, turnNotification, TurnReplies, untitledAsNone } from '../src/renderer/src/state/notifications'
+import { isPanePick, keepChatRef, notificationTitleFor, notificationsOwned, setNotificationsOwned, type ChatRef, placedNotification, plainLine, requestNotification, showNotification, showSpec, turnNotification, TurnReplies, untitledAsNone } from '../src/renderer/src/state/notifications'
 
 describe('notifications', () => {
   it("keeps a chat's ref under the bot it opened in, not the next pick's", () => {
@@ -167,7 +167,10 @@ describe('notifications', () => {
 })
 
 describe('showNotification', () => {
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    setNotificationsOwned(true)
+    vi.unstubAllGlobals()
+  })
 
   function stub(permission: NotificationPermission) {
     const order: string[] = []
@@ -227,5 +230,19 @@ describe('showNotification', () => {
     const { notified } = stub('denied')
     showSpec({ title: 'Furina', body: 'Done.', tag: 'turn-1' })
     expect(notified).not.toHaveBeenCalled()
+  })
+
+  it('stays quiet in an app window that is not its Hermes’ notification window, until it is again', () => {
+    const { made, notified } = stub('granted')
+    expect(notificationsOwned()).toBe(true)
+    setNotificationsOwned(false)
+    expect(notificationsOwned()).toBe(false)
+    expect(showSpec({ title: 'Furina', body: 'Done.', tag: 'turn-1' })).toBeNull()
+    expect(showNotification('Missed call from Furina', { body: 'About the trip', tag: 'missed-1' })).toBeNull()
+    expect(made).toEqual([])
+    expect(notified).not.toHaveBeenCalled()
+    setNotificationsOwned(true)
+    expect(showSpec({ title: 'Furina', body: 'Done.', tag: 'turn-1' })).not.toBeNull()
+    expect(made).toHaveLength(1)
   })
 })

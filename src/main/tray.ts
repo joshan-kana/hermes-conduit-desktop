@@ -12,6 +12,8 @@ export interface TrayDeps {
   window: () => BrowserWindow | null
   showWindow: () => void
   command: (action: MenuAction) => void
+  /** Another window on the Hermes in front (the main window's, or the one used last). */
+  newWindow: () => void
   quit: () => void
   quickAsk: () => void
   /** A Live call in a small window of its own, as its shortcut starts one. */
@@ -107,13 +109,10 @@ export class ConduitTray {
             this.deps.command('new-chat')
           }
         },
-        // The main window's list of saved Hermes, to open one in a window of its own (a window per Hermes, stage 2b).
+        // Another window on the Hermes in front (a window of its own; several may share one Hermes).
         {
           label: t('New Window'),
-          click: () => {
-            this.deps.showWindow()
-            this.deps.command('new-window')
-          }
+          click: () => this.deps.newWindow()
         },
         { label: t('Quick Ask'), ...(this.quickAsk ? { accelerator: this.quickAsk } : {}), click: () => this.deps.quickAsk() },
         { label: t('Start Live Call'), ...(this.liveCall ? { accelerator: this.liveCall } : {}), click: () => this.deps.liveCall() },

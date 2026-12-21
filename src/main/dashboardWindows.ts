@@ -1,9 +1,11 @@
 /**
- * A dashboard window: the whole app on another saved Hermes, so each Hermes
+ * A dashboard window: the whole app on one saved Hermes, so each Hermes
  * someone runs can have a window of its own (Eric, 2026-12-06, from
- * Lyuseefur's eight). It loads the app's page with its Hermes in the hash
+ * Lyuseefur's eight). A Hermes can have several windows, the one the main
+ * window shows included. It loads the app's page with its Hermes in the hash
  * and draws the main window's own title bar; the main process reads its
- * calls, events and status through that Hermes' kept connection.
+ * calls, events and status through that Hermes' kept connection, or the main
+ * window's connection when it is the Hermes on screen.
  */
 import { app, BrowserWindow, nativeTheme } from 'electron'
 import { readFileSync } from 'node:fs'
@@ -58,9 +60,9 @@ export function createDashboardWindow(url: string, label: string | undefined, re
 const listPath = () => join(app.getPath('userData'), 'open-dashboard-windows.json')
 
 /** The dashboard windows open at the last quit (stage 2b, under Reopen Chat Windows); none when the file is missing or unreadable. */
-export function readOpenDashboardWindows(cap: number): DashboardReopen[] {
+export function readOpenDashboardWindows(): DashboardReopen[] {
   try {
-    return readDashboardReopen(JSON.parse(readFileSync(listPath(), 'utf8')), cap)
+    return readDashboardReopen(JSON.parse(readFileSync(listPath(), 'utf8')))
   } catch {
     return []
   }

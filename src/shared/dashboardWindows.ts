@@ -1,9 +1,10 @@
 /**
  * A dashboard window (Eric, 2026-12-06, from Lyuseefur's eight Hermes): the
- * whole app on one saved Hermes, beside the main window and its dashboard,
- * so each Hermes can have a window of its own. Its page names its Hermes in
- * its hash; the main process reads its calls through that Hermes' kept
- * connection, as a chat window on another dashboard does.
+ * whole app on one saved Hermes, beside the main window and its dashboard.
+ * Each window is pinned to one Hermes — several can be on the same one, the
+ * Hermes the main window shows included. Its page names its Hermes in its
+ * hash; the main process reads its calls through that Hermes' kept
+ * connection, or the main window's connection when it's the Hermes on screen.
  */
 import type { KeptHostState } from './ipc'
 import { readPlace, type WindowPlace } from './windowPlaces'
@@ -32,13 +33,48 @@ export function dashboardWindowHost(hash: string): string | null {
 }
 
 /**
- * Which window a dashboard opens in when asked for one of its own: the main window when it's the one on screen there,
- * the window it already has, or a new one while it's saved (and so can be kept connected).
+ * Whether New Window (or another Hermes' window button) opens a dashboard window on `url`: it's saved (or the Hermes on
+ * screen, which needs no kept connection), and the Hermes kept connected for windows — every saved Hermes with a
+ * window but the one the main window shows — stays within `cap`. `open` is each open dashboard window's Hermes; a
+ * Hermes can appear several times, and those share its slot.
  */
-export function dashboardWindowFor(url: string, { shown, open, saved }: { shown: string | null; open: readonly string[]; saved: readonly string[] }): 'main' | 'existing' | 'new' | null {
-  if (url === shown) return 'main'
-  if (open.includes(url)) return 'existing'
-  return saved.includes(url) ? 'new' : null
+export function dashboardWindowOpens(url: string, { shown, saved, open, cap }: { shown: string | null; saved: readonly string[]; open: readonly string[]; cap: number }): boolean {
+  if (url !== shown && !saved.includes(url)) return false
+  const windowed = new Set([...open, url].filter(host => host !== shown && saved.includes(host)))
+  return windowed.size <= cap
+}
+
+/** An app window (the main window or a dashboard window) and when it was last in front. Higher `focusedAt` is more recent. */
+export interface AppWindowFocus {
+  id: number
+  host: string
+  focusedAt: number
+}
+
+/**
+ * The app window on `host` the user used last: it notifies for that Hermes, a chat opened for it goes there, and a
+ * switch to a Hermes with windows brings it forward.
+ */
+export function lastFocusedWindowFor(host: string, windows: readonly AppWindowFocus[]): number | null {
+  let last: AppWindowFocus | null = null
+  for (const window of windows) {
+    if (window.host !== host) continue
+    if (!last || window.focusedAt > last.focusedAt) last = window
+  }
+  return last?.id ?? null
+}
+
+/**
+ * The Hermes New Window opens another window on: the app window in front's, or, when a window that isn't one of the
+ * app's (Quick Ask, a chat's own) or none is in front, the Hermes window used last. `windows` holds the main window on
+ * the Hermes it shows and each dashboard window on its own.
+ */
+export function newWindowHostFor({ focusedId, windows, shownHost }: { focusedId: number | null; windows: readonly AppWindowFocus[]; shownHost: string | null }): string | null {
+  const focused = focusedId === null ? null : windows.find(window => window.id === focusedId)
+  if (focused) return focused.host
+  let last: AppWindowFocus | null = null
+  for (const window of windows) if (!last || window.focusedAt > last.focusedAt) last = window
+  return last?.host ?? shownHost
 }
 
 /** A dashboard window to open again at the next launch: its Hermes and where its window was (stage 2b). */
@@ -47,21 +83,11 @@ export interface DashboardReopen {
   place?: WindowPlace
 }
 
-/** Each Hermes once (its first), at most `cap`. */
-function oncePerHermes(entries: readonly DashboardReopen[], cap: number): DashboardReopen[] {
-  const seen = new Set<string>()
-  const kept: DashboardReopen[] = []
-  for (const entry of entries) {
-    if (seen.has(entry.url)) continue
-    seen.add(entry.url)
-    kept.push(entry)
-    if (kept.length >= cap) break
-  }
-  return kept
-}
-
-/** The stored list (open-dashboard-windows.json): each http(s) Hermes once, at most `cap`; anything else is left out. */
-export function readDashboardReopen(value: unknown, cap: number): DashboardReopen[] {
+/**
+ * The stored list (open-dashboard-windows.json): every http(s) Hermes with a good place, one entry per window — a
+ * Hermes can appear several times, as several windows can be open on one; anything else is left out.
+ */
+export function readDashboardReopen(value: unknown): DashboardReopen[] {
   if (!Array.isArray(value)) return []
   const entries: DashboardReopen[] = []
   for (const item of value) {
@@ -71,34 +97,44 @@ export function readDashboardReopen(value: unknown, cap: number): DashboardReope
     const place = readPlace((item as { place?: unknown }).place)
     entries.push({ url, ...(place ? { place } : {}) })
   }
-  return oncePerHermes(entries, cap)
+  return entries
 }
 
 /**
- * What the next launch reopens: the dashboard windows open now, then the ones this launch hasn't reopened yet
- * (Conduit quit before the main window's dashboard opened) while their Hermes is still saved.
+ * What the next launch reopens: the dashboard windows open now, in order (a Hermes as many times as it has windows),
+ * then the ones this launch hasn't reopened yet (Conduit quit before the main window's dashboard opened) while their
+ * Hermes is still saved.
  */
-export function dashboardWindowsForNextLaunch(open: readonly DashboardReopen[], waiting: readonly DashboardReopen[], saved: readonly string[], cap: number): DashboardReopen[] {
-  return oncePerHermes([...open, ...waiting.filter(entry => saved.includes(entry.url))], cap)
+export function dashboardWindowsForNextLaunch(open: readonly DashboardReopen[], waiting: readonly DashboardReopen[], saved: readonly string[]): DashboardReopen[] {
+  return [...open, ...waiting.filter(entry => saved.includes(entry.url))]
 }
 
 /**
- * The waiting dashboard windows to open now the main window shows a dashboard: each saved Hermes but the one on
- * screen there, which a window would only repeat. Those two are dropped, not kept for later.
+ * The waiting dashboard windows to open now the main window shows a dashboard: those whose Hermes is still saved,
+ * the one on screen included — a window of its own on that Hermes is no longer a repeat, since several may share it.
  */
-export function dashboardWindowsDue(waiting: readonly DashboardReopen[], shown: string, saved: readonly string[]): DashboardReopen[] {
-  return waiting.filter(entry => entry.url !== shown && saved.includes(entry.url))
+export function dashboardWindowsDue(waiting: readonly DashboardReopen[], saved: readonly string[]): DashboardReopen[] {
+  return waiting.filter(entry => saved.includes(entry.url))
 }
 
 /**
- * What the dashboard windows add to the main window's tray count and app badge: each window's own, but for a Hermes
- * the main window already counts (a combined one live beside it, which its Needs you lists).
+ * What the dashboard windows add to the main window's tray count and app badge: each Hermes counted once, however
+ * many windows show it (its highest reported count), and never one the main window counts already — the Hermes on
+ * screen, or a combined one live beside it, which its Needs you lists.
  */
 export function windowsWaiting(counts: readonly { host: string; waiting: number; badge: number }[], countedByMain: readonly string[]): { waiting: number; badge: number } {
-  let waiting = 0
-  let badge = 0
+  const perHost = new Map<string, { waiting: number; badge: number }>()
   for (const count of counts) {
     if (countedByMain.includes(count.host)) continue
+    const had = perHost.get(count.host)
+    perHost.set(count.host, {
+      waiting: Math.max(had?.waiting ?? 0, count.waiting),
+      badge: Math.max(had?.badge ?? 0, count.badge)
+    })
+  }
+  let waiting = 0
+  let badge = 0
+  for (const count of perHost.values()) {
     waiting += count.waiting
     badge += count.badge
   }

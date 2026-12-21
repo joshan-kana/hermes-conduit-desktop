@@ -16,7 +16,7 @@ interface BrandProps {
   hosts?: HostSummary[]
   currentUrl?: string
   onSwitch?: (url: string) => void
-  /** Open in New Window beside each other Hermes: the whole app on it in a window of its own (dashboard windows). */
+  /** Open in New Window beside each other Hermes: the whole app on it in a new window of its own (dashboard windows). */
   onOpenWindow?: (url: string) => void
   /** Connection, only when something's wrong; null draws nothing. */
   alert?: BrandAlert | null
@@ -26,9 +26,6 @@ interface Props extends BrandProps {
   /** The open window draws its brand at the top of the rail's island instead (Brand with `inRail`). */
   bare?: boolean
 }
-
-/** New Window's event (⌘⇧N, the tray): a drawn brand with other Hermes opens its list and cancels it. */
-export const NEW_WINDOW_EVENT = 'conduit:new-window'
 
 /**
  * The app's mark, its name and the Hermes it's on, which opens the list of
@@ -60,35 +57,12 @@ export function Brand({ subtitle, hosts = [], currentUrl, onSwitch, onOpenWindow
 
   const menuRef = useRef<HTMLDivElement>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
-  /** Opened by New Window (⌘⇧N, the tray): focus starts on the first Hermes' window button rather than the one you're on. */
-  const forWindowRef = useRef(false)
-
-  // New Window opens this list, with a window button beside each other Hermes; it says it did, else the app says what's missing.
-  useEffect(() => {
-    if (!onOpenWindow || !switchable) return
-    const onNewWindow = (event: Event) => {
-      // A brand that isn't drawn (the rail's while the title bar has it) leaves it to the one that is.
-      if (!toggleRef.current?.getClientRects().length) return
-      event.preventDefault()
-      // Already open, focus moves to the first window button now; else the opening does it.
-      if (menuRef.current) {
-        menuRef.current.querySelector<HTMLElement>('.host-window')?.focus()
-        return
-      }
-      forWindowRef.current = true
-      setOpen(true)
-    }
-    window.addEventListener(NEW_WINDOW_EVENT, onNewWindow)
-    return () => window.removeEventListener(NEW_WINDOW_EVENT, onNewWindow)
-  }, [onOpenWindow, switchable])
 
   useEffect(() => {
     if (!open) return
     // As the rail's menus: focus lands on the Hermes you're on, and Escape gives it back to the button.
     const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]') ?? [])]
-    const windowButton = forWindowRef.current ? menuRef.current?.querySelector<HTMLElement>('.host-window') : null
-    forWindowRef.current = false
-    ;(windowButton ?? items.find(item => item.getAttribute('aria-checked') === 'true') ?? items[0])?.focus()
+    ;(items.find(item => item.getAttribute('aria-checked') === 'true') ?? items[0])?.focus()
     const close = () => setOpen(false)
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return

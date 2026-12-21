@@ -26,7 +26,7 @@ describe('the per-window host-page routing’s wiring in main (#1873)', () => {
 
   it('serves a host page through the shown connection or the dashboard window’s kept one, and none without it', () => {
     expect(main).toContain('function hostPageDashboard(key: string): ShownDashboard | null {')
-    expect(main).toContain('const url = hostPageHost(key, shownHost, new Set([...dashboardBrowsers.keys(), ...windowHosts.values()]))')
+    expect(main).toContain('const url = hostPageHost(key, shownHost, new Set([...pinnedHosts(), ...windowHosts.values()]))')
     expect(main).toContain('if (!url) return null')
     // Not always the main window's connection: the shown host reads through `connection`, another window's through
     // its own kept connection, and neither without one.

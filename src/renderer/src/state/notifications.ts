@@ -74,7 +74,18 @@ export interface NotificationSpec {
  * asks for no attention, and the test ring a call held back skips only that attention request while following
  * Settings › Notifications (desktop issue 2057).
  */
-export function showNotification(title: string, options: NotificationOptions): Notification {
+/** Whether this window may raise notifications: app windows on one Hermes are told by the main process, which makes
+ * only the one the user used last that Hermes' notification window; other pages keep the default (true). */
+let owned = true
+export function setNotificationsOwned(on: boolean): void {
+  owned = on
+}
+export function notificationsOwned(): boolean {
+  return owned
+}
+
+export function showNotification(title: string, options: NotificationOptions): Notification | null {
+  if (!owned) return null
   // The sound picked in Settings › Notifications, which Conduit plays itself (notificationSound.ts).
   const sounded = withNotificationSound(options, loadNotificationSound())
   const n = new Notification(title, sounded.options)
@@ -86,8 +97,8 @@ export function showNotification(title: string, options: NotificationOptions): N
   return n
 }
 
-/** A spec's notification, with sound. */
-export const showSpec = (spec: NotificationSpec): Notification => showNotification(spec.title, { body: spec.body, tag: spec.tag, silent: false })
+/** A spec's notification, with sound; null when this window doesn't notify for its Hermes. */
+export const showSpec = (spec: NotificationSpec): Notification | null => showNotification(spec.title, { body: spec.body, tag: spec.tag, silent: false })
 
 const SETTING_KEY = 'conduit.notifications'
 

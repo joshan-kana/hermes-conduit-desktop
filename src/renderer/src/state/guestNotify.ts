@@ -84,6 +84,7 @@ export function useGuestNotifications(enabled: boolean, open: (owner: string, bo
       const spec = guestNotification(prev, event, owner, watching)
       if (!spec) return
       const n = showSpec(spec)
+      if (!n) return
       n.onclick = () => {
         window.conduit.window.show()
         opener.current(event.owner, event.bot, event.chat)

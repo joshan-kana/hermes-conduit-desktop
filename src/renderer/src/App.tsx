@@ -95,7 +95,7 @@ import { Icon } from './components/icons'
 import { useMouseBack } from './state/mouseBack'
 import { NeedsYou } from './components/NeedsYou'
 import { SignIn } from './components/SignIn'
-import { Brand, NEW_WINDOW_EVENT, TitleBar } from './components/TitleBar'
+import { Brand, TitleBar } from './components/TitleBar'
 import { RailFaces } from './components/RailFaces'
 import { setRunningCall, switchEndingCall } from './state/callSwitch'
 import { LiveTranscript, prefillRequest, quoteRequest, revealLatest, revealMessage } from './components/Transcript'
@@ -151,8 +151,10 @@ import {
   keepChatRef,
   newlyArrived,
   notificationsEnabled,
+  notificationsOwned,
   requestNotification,
   setNotificationsEnabled,
+  setNotificationsOwned,
   showNotification,
   showSpec,
   placedNotification,
@@ -417,6 +419,17 @@ export function App() {
       setStatus(current => current ?? s)
     })
     return off
+  }, [])
+
+  // Only the app window on a Hermes the user used last notifies for it, the others stay quiet (main keeps this in step).
+  useEffect(() => {
+    let live = true
+    void window.conduit.ownsNotifications?.().then(owned => live && setNotificationsOwned(owned), () => undefined)
+    const off = window.conduit.onNotifyOwnership?.(owned => setNotificationsOwned(owned))
+    return () => {
+      live = false
+      off?.()
+    }
   }, [])
 
   const [adding, setAdding] = useState(false)
@@ -1031,10 +1044,8 @@ function Shell({
     if (consumed) return
     if (action === 'new-chat') newChat()
     else if (action === 'new-window') {
-      // The main window's list of saved Hermes, each with its window button; a dashboard window asks the main window.
-      if (DASHBOARD_WINDOW) window.conduit.toMainWindow?.('new-window')
-      else if (window.dispatchEvent(new Event(NEW_WINDOW_EVENT, { cancelable: true })))
-        void tell(t('To open a Hermes in a new window, add another one in Settings > Connection.'))
+      // Another window of its own on the Hermes in front: the main window's shown one, or this dashboard window's own.
+      void window.conduit.newWindow?.()
     } else if (action === 'needs-you') setSection('needs')
     else if (action === 'settings') setSection('settings')
     else if (action === 'studio-settings') {
@@ -3719,6 +3730,8 @@ function Shell({
       meta: { kind: 'completion' | 'waiting'; requestId?: string; profile?: string } = { kind: 'completion' }
     ) => {
       if (!notificationsEnabled() || typeof Notification === 'undefined') return
+      // Only the app window on this Hermes used last notifies for it, beside a chat's own window for that chat.
+      if (!notificationsOwned()) return
       // A chat in a window of its own notifies from that window. One still opening its session can't yet, so this
       // window does, and a click brings that window up: found by the ids this window knows the chat by, a chat it
       // never opened (popped out from a row) by a waiting row's.
@@ -3726,6 +3739,7 @@ function Shell({
       const where = await window.conduit.chatWindowOf(sessionId, false, storedIds)
       if (where === 'watching' || where === 'open') return
       const n = showSpec(spec)
+      if (!n) return
       trackNotification(n, {
         tag: spec.tag,
         kind: meta.kind,
@@ -4353,6 +4367,7 @@ function Shell({
         body: call.body || call.reason,
         tag: `missed-${call.id}`
       })
+      if (!n) return
       trackNotification(n, { tag: `missed-${call.id}`, kind: 'other', sessionIds: call.sessionIds, host: statusUrlRef.current ?? '', profile: call.profile, shownAt: Date.now() })
       n.onclick = () => {
         window.conduit.window.show()
@@ -4410,6 +4425,7 @@ function Shell({
       if (!invite) continue
       const spec = inviteNotification(invite)
       const n = showSpec(spec)
+      if (!n) continue
       trackNotification(n, { tag: spec.tag, kind: 'other', host: statusUrlRef.current ?? '', shownAt: Date.now() })
       n.onclick = () => {
         window.conduit.window.show()
@@ -4426,6 +4442,7 @@ function Shell({
       if (document.hasFocus() || !notificationsEnabled() || typeof Notification === 'undefined') continue
       const spec = askNotification(item.prompt, askerLine(item.prompt))
       const n = showSpec(spec)
+      if (!n) continue
       trackNotification(n, {
         tag: spec.tag,
         kind: 'waiting',

@@ -640,12 +640,21 @@ export interface ConduitApi {
   /** Moves a chat to a window of its own, or brings its window to the front; false when the limit is open. */
   openChatWindow(chat: ChatWindowRequest): Promise<boolean>
   /**
-   * The whole app on a saved Hermes in a window of its own (shared/dashboardWindows.ts), or its window to the front:
-   * the main window for the one on screen there; false for one that isn't saved or past the kept cap.
+   * The whole app on a saved Hermes in a new window of its own (shared/dashboardWindows.ts): another window on a
+   * Hermes that already has one, or on the one on screen; false for one that isn't saved or past the kept cap.
    */
   openDashboardWindow?(url: string): Promise<boolean>
-  /** From a dashboard window: the main window comes forward and opens New Window's list of Hermes, or Settings. */
-  toMainWindow?(action: 'new-window' | 'settings'): void
+  /** Another window on this window's Hermes — the main window's shown one, or a dashboard window's own; false when there's none. */
+  newWindow?(): Promise<boolean>
+  /** From a dashboard window: the main window comes forward and opens Settings. */
+  toMainWindow?(action: 'settings'): void
+  /**
+   * Whether this window raises notifications for its Hermes: only the app window on it the user used last does,
+   * beside any chat window's own chat. False for the others while another is in front.
+   */
+  ownsNotifications?(): Promise<boolean>
+  /** Another app window on this Hermes was used last: whether this one now raises its notifications. */
+  onNotifyOwnership?(listener: (owned: boolean) => void): () => void
   /** A call runs in this page (its own chat's or a docked chat's), so the Live Call shortcuts come here. */
   setCalling?(calling: boolean): void
   /** What the dashboard windows add to the app badge the main window draws (their own Hermes' waits). */
@@ -935,6 +944,9 @@ export const IPC = {
   openChat: 'conduit:open-chat',
   openChatWindow: 'conduit:open-chat-window',
   openDashboardWindow: 'conduit:open-dashboard-window',
+  newWindow: 'conduit:new-window',
+  ownsNotifications: 'conduit:owns-notifications',
+  notifyOwnership: 'conduit:notify-ownership',
   toMainWindow: 'conduit:to-main-window',
   pageCalling: 'conduit:page-calling',
   windowsBadge: 'conduit:windows-badge',

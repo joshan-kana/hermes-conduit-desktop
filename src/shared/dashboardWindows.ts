@@ -140,3 +140,79 @@ export function windowsWaiting(counts: readonly { host: string; waiting: number;
   }
   return { waiting, badge }
 }
+
+/** Which app window on each Hermes notifies for it: the one used last, the main window alone when no Hermes is shown. */
+export function notificationOwnersFor(windows: readonly AppWindowFocus[], mainId: number | null): Map<number, boolean> {
+  const owners = new Map<number, boolean>()
+  for (const window of windows) owners.set(window.id, lastFocusedWindowFor(window.host, windows) === window.id)
+  if (mainId !== null && !owners.has(mainId)) owners.set(mainId, true)
+  return owners
+}
+
+/** The ownership changes to send: only windows whose boolean differs, new windows included. */
+export function notificationOwnershipChanges(
+  previous: ReadonlyMap<number, boolean>,
+  next: ReadonlyMap<number, boolean>
+): Array<{ id: number; owned: boolean }> {
+  const changes: Array<{ id: number; owned: boolean }> = []
+  for (const [id, owned] of next) {
+    if (previous.get(id) === owned) continue
+    changes.push({ id, owned })
+  }
+  return changes
+}
+
+/** Drops every record an app window held when it closes. */
+export function forgetAppWindowRecord<B, C, H, N>(
+  id: number,
+  state: {
+    browsers: Map<number, B>
+    pages: Set<number>
+    counts: Map<number, C>
+    hosts: Map<number, H>
+    notifyOwners: Map<number, N>
+  }
+): void {
+  state.browsers.delete(id)
+  state.pages.delete(id)
+  state.counts.delete(id)
+  state.hosts.delete(id)
+  state.notifyOwners.delete(id)
+}
+
+/**
+ * Whether a gateway event reaches a window: a far dashboard window reads its own kept host's events, the
+ * main window and an app window on the shown Hermes hear all of them, and any other window only what it watches.
+ */
+export function gatewayEventReachesWindow(input: {
+  isEvent: boolean
+  isMain: boolean
+  isDashboard: boolean
+  isFarHost: boolean
+  wants: boolean
+}): boolean {
+  if (input.isFarHost) return false
+  return !input.isEvent || input.isMain || input.isDashboard || input.wants
+}
+
+/** Where a menu command goes: New Window opens one on the Hermes in front, other commands go to a dashboard window in front or else the main window. */
+export function menuCommandRoute(input: {
+  action: string
+  frontId: number | null
+  dashboardIds: ReadonlySet<number>
+}): 'new-window' | 'dashboard' | 'main' {
+  if (input.action === 'new-window') return 'new-window'
+  if (input.frontId !== null && input.dashboardIds.has(input.frontId)) return 'dashboard'
+  return 'main'
+}
+
+/** Whether this window is the one on its Hermes that notifies for it. */
+export function ownsNotificationsFor(input: {
+  windowId: number
+  host: string | null
+  windows: readonly AppWindowFocus[]
+}): boolean {
+  if (!input.host) return true
+  const owner = lastFocusedWindowFor(input.host, input.windows)
+  return owner === null || owner === input.windowId
+}

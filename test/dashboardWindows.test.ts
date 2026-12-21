@@ -7,9 +7,15 @@ import {
   dashboardWindowOpens,
   dashboardWindowsDue,
   dashboardWindowsForNextLaunch,
+  forgetAppWindowRecord,
+  gatewayEventReachesWindow,
   keptWaitsCounted,
   lastFocusedWindowFor,
+  menuCommandRoute,
   newWindowHostFor,
+  notificationOwnersFor,
+  notificationOwnershipChanges,
+  ownsNotificationsFor,
   readDashboardReopen,
   windowsWaiting
 } from '../src/shared/dashboardWindows'
@@ -118,6 +124,89 @@ describe('dashboard windows', () => {
     expect(keptWaitsCounted('live')).toBe(true)
     for (const state of ['connecting', 'down', 'signIn'] as const) expect(keptWaitsCounted(state)).toBe(false)
   })
+
+  it('gives notification ownership only to the last-used app window on each Hermes', () => {
+    const windows = [
+      { id: 1, host: 'https://a.example', focusedAt: 5 },
+      { id: 2, host: 'https://a.example', focusedAt: 9 },
+      { id: 3, host: 'https://b.example', focusedAt: 12 }
+    ]
+    const owners = notificationOwnersFor(windows, 1)
+    expect(owners.get(1)).toBe(false)
+    expect(owners.get(2)).toBe(true)
+    expect(owners.get(3)).toBe(true)
+    // Focusing the main window takes ownership back from the other window on that Hermes.
+    const next = notificationOwnersFor([{ ...windows[0]!, focusedAt: 15 }, windows[1]!, windows[2]!], 1)
+    expect(next.get(1)).toBe(true)
+    expect(next.get(2)).toBe(false)
+    expect(next.get(3)).toBe(true)
+    // With no Hermes on screen the main window raises whatever notifications there are.
+    expect(notificationOwnersFor([], 1).get(1)).toBe(true)
+    expect(notificationOwnersFor([windows[2]!], null).get(3)).toBe(true)
+  })
+
+  it('sends only the ownership changes that actually flip', () => {
+    const previous = new Map([
+      [1, true],
+      [2, false]
+    ])
+    const next = new Map([
+      [1, false],
+      [2, false],
+      [3, true]
+    ])
+    expect(notificationOwnershipChanges(previous, next)).toEqual([
+      { id: 1, owned: false },
+      { id: 3, owned: true }
+    ])
+  })
+
+  it('forgets every window record when a dashboard window closes', () => {
+    const state = {
+      browsers: new Map([[7, 'window'], [8, 'other']]),
+      pages: new Set([7, 8]),
+      counts: new Map([[7, { waiting: 1 }], [8, { waiting: 2 }]]),
+      hosts: new Map([[7, 'https://a.example'], [8, 'https://b.example']]),
+      notifyOwners: new Map([[7, true], [8, false]])
+    }
+    forgetAppWindowRecord(7, state)
+    expect(state.browsers.has(7)).toBe(false)
+    expect(state.pages.has(7)).toBe(false)
+    expect(state.counts.has(7)).toBe(false)
+    expect(state.hosts.has(7)).toBe(false)
+    expect(state.notifyOwners.has(7)).toBe(false)
+    expect(state.browsers.get(8)).toBe('other')
+    expect(state.hosts.get(8)).toBe('https://b.example')
+  })
+
+  it('routes gateway events to app windows and only watched chat pages', () => {
+    expect(gatewayEventReachesWindow({ isEvent: false, isMain: false, isDashboard: false, isFarHost: false, wants: false })).toBe(true)
+    expect(gatewayEventReachesWindow({ isEvent: true, isMain: true, isDashboard: false, isFarHost: false, wants: false })).toBe(true)
+    expect(gatewayEventReachesWindow({ isEvent: true, isMain: false, isDashboard: true, isFarHost: false, wants: false })).toBe(true)
+    expect(gatewayEventReachesWindow({ isEvent: true, isMain: false, isDashboard: false, isFarHost: false, wants: true })).toBe(true)
+    expect(gatewayEventReachesWindow({ isEvent: true, isMain: false, isDashboard: false, isFarHost: false, wants: false })).toBe(false)
+    expect(gatewayEventReachesWindow({ isEvent: true, isMain: true, isDashboard: true, isFarHost: true, wants: true })).toBe(false)
+  })
+
+  it('decides whether a window owns its Hermes notifications, including when no Hermes is on screen', () => {
+    const windows = [
+      { id: 1, host: 'https://a.example', focusedAt: 5 },
+      { id: 2, host: 'https://a.example', focusedAt: 9 },
+      { id: 3, host: 'https://b.example', focusedAt: 12 }
+    ]
+    expect(ownsNotificationsFor({ windowId: 2, host: 'https://a.example', windows })).toBe(true)
+    expect(ownsNotificationsFor({ windowId: 1, host: 'https://a.example', windows })).toBe(false)
+    expect(ownsNotificationsFor({ windowId: 1, host: null, windows })).toBe(true)
+    expect(ownsNotificationsFor({ windowId: 4, host: 'https://c.example', windows })).toBe(true)
+  })
+
+  it('routes menu commands: New Window always opens one, other commands go to a dashboard window in front or the main window', () => {
+    const dashboardIds = new Set([7])
+    expect(menuCommandRoute({ action: 'new-window', frontId: 7, dashboardIds })).toBe('new-window')
+    expect(menuCommandRoute({ action: 'new-chat', frontId: 7, dashboardIds })).toBe('dashboard')
+    expect(menuCommandRoute({ action: 'new-chat', frontId: 1, dashboardIds })).toBe('main')
+    expect(menuCommandRoute({ action: 'new-chat', frontId: null, dashboardIds })).toBe('main')
+  })
 })
 
 describe('several windows on one Hermes: the wiring', () => {
@@ -138,7 +227,8 @@ describe('several windows on one Hermes: the wiring', () => {
     expect(tray).toContain('newWindow: () => void')
     expect(tray).toContain('click: () => this.deps.newWindow()')
     expect(main).toContain('newWindow: () => void newWindowForFront(),')
-    expect(main).toContain('if (action === \'new-window\') {\n      newWindowForFront()\n      return\n    }')
+    expect(main).toContain('const route = menuCommandRoute({')
+    expect(main).toContain('if (route === \'new-window\') {\n      newWindowForFront()\n      return\n    }')
     expect(main).toContain('ipcMain.handle(IPC.newWindow, event => {\n    const host = newWindowHostFor({ focusedId: event.sender.id, windows: focusedAppWindows(), shownHost })\n    return !!host && openDashboardWindow(host)\n  })')
     expect(titleBar).toContain('host-window')
   })
@@ -154,7 +244,8 @@ describe('several windows on one Hermes: the wiring', () => {
   })
 
   it('lets a dashboard window on the Hermes on screen hear every event, as the main window does', () => {
-    expect(main).toContain("if (channel === IPC.event && window !== mainWindow && !dashboardPages.has(id) && !eventRouter.wants(id, sessionId)) continue")
+    expect(main).toContain('gatewayEventReachesWindow({')
+    expect(main).toContain('isDashboard: dashboardPages.has(id)')
   })
 
   it('counts a Hermes once in the tray and badge, leaving out the Hermes on screen besides the combined live ones', () => {

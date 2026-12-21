@@ -181,7 +181,7 @@ import { cleanChanges, type DraftChange } from '../shared/composerDrafts'
 import { checkForUpdates, downloadUpdate, installUpdate, setAutoUpdate, startUpdates, updateState } from './updates'
 import { applyOverlay, cleanCount, cleanImage, setAppBadge } from './appBadge'
 import { createDashboardWindow, readOpenDashboardWindows, writeOpenDashboardWindows } from './dashboardWindows'
-import { dashboardWindowOpens, dashboardWindowsDue, keptWaitsCounted, dashboardWindowsForNextLaunch, lastFocusedWindowFor, newWindowHostFor, windowsWaiting, type AppWindowFocus, type DashboardReopen } from '../shared/dashboardWindows'
+import { dashboardWindowOpens, dashboardWindowsDue, forgetAppWindowRecord, gatewayEventReachesWindow, keptWaitsCounted, dashboardWindowsForNextLaunch, menuCommandRoute, newWindowHostFor, notificationOwnersFor, notificationOwnershipChanges, ownsNotificationsFor, windowsWaiting, type AppWindowFocus, type DashboardReopen } from '../shared/dashboardWindows'
 
 const isMac = process.platform === 'darwin'
 /** No input for this long and Conduit isn't in use here (state/computerInUse). */
@@ -488,13 +488,9 @@ function lastDashboardWindowFor(host: string): BrowserWindow | undefined {
  */
 const notificationOwners = new Map<number, boolean>()
 function refreshNotifyOwnership(): void {
-  const windows = focusedAppWindows()
-  const owners = new Map<number, boolean>()
-  for (const window of windows) owners.set(window.id, lastFocusedWindowFor(window.host, windows) === window.id)
-  // The main window with no Hermes on screen raises whatever notifications there are, as it always did.
-  if (mainWindow && !mainWindow.isDestroyed() && !owners.has(mainWindow.webContents.id)) owners.set(mainWindow.webContents.id, true)
-  for (const [id, owned] of owners) {
-    if (notificationOwners.get(id) === owned) continue
+  const mainId = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : null
+  const owners = notificationOwnersFor(focusedAppWindows(), mainId)
+  for (const { id, owned } of notificationOwnershipChanges(notificationOwners, owners)) {
     const contents = webContents.fromId(id)
     if (!contents || contents.isDestroyed()) continue
     notificationOwners.set(id, owned)
@@ -607,10 +603,13 @@ function sendGatewayEvent(channel: string, payload: unknown, sessionId?: string)
   for (const window of BrowserWindow.getAllWindows()) {
     if (window.isDestroyed() || isWakeListener(window)) continue
     const id = window.webContents.id
-    if (farHost(id)) continue
-    // The main window and a dashboard window on the Hermes it shows get every event: their lists, notifications,
-    // titles and docks read them, as the main window's do.
-    if (channel === IPC.event && window !== mainWindow && !dashboardPages.has(id) && !eventRouter.wants(id, sessionId)) continue
+    if (!gatewayEventReachesWindow({
+      isEvent: channel === IPC.event,
+      isMain: window === mainWindow,
+      isDashboard: dashboardPages.has(id),
+      isFarHost: !!farHost(id),
+      wants: channel === IPC.event && window !== mainWindow && !dashboardPages.has(id) && eventRouter.wants(id, sessionId)
+    })) continue
     window.webContents.send(channel, payload)
   }
   for (const page of shownDockedPages()) {
@@ -943,10 +942,13 @@ function openDashboardWindow(url: string, reopen?: WindowPlace): boolean {
   const window = createDashboardWindow(url, label, reopen)
   const id = window.webContents.id
   window.on('closed', () => {
-    dashboardBrowsers.delete(id)
-    dashboardPages.delete(id)
-    dashboardCounts.delete(id)
-    notificationOwners.delete(id)
+    forgetAppWindowRecord(id, {
+      browsers: dashboardBrowsers,
+      pages: dashboardPages,
+      counts: dashboardCounts,
+      hosts: windowHosts,
+      notifyOwners: notificationOwners
+    })
     showWindowsWaiting()
     refreshNotifyOwnership()
     // Quick Ask on a Hermes that no longer has a window goes back to the main window's.
@@ -2022,9 +2024,7 @@ function registerIpc(): void {
   ipcMain.handle(IPC.ownsNotifications, event => {
     const id = event.sender.id
     const host = windowHosts.get(id) ?? (mainWindow && mainWindow.webContents.id === id ? shownHost : null)
-    if (!host) return true
-    const owner = lastFocusedWindowFor(host, focusedAppWindows())
-    return owner === null || owner === id
+    return ownsNotificationsFor({ windowId: id, host, windows: focusedAppWindows() })
   })
   ipcMain.handle(IPC.guestAvailable, () => guests.available)
   ipcMain.handle(IPC.guestOwners, () => guests.owners())
@@ -2777,14 +2777,19 @@ function railSectionLabel(section: RailSection): string {
 
 function macMenu(): Menu {
   const command = (action: MenuAction) => () => {
+    const front = BrowserWindow.getFocusedWindow()
+    const route = menuCommandRoute({
+      action,
+      frontId: front && !front.isDestroyed() ? front.webContents.id : null,
+      dashboardIds: dashboardPages
+    })
     // New Window opens another window on the Hermes in front (the main window's, or a dashboard window's own).
-    if (action === 'new-window') {
+    if (route === 'new-window') {
       newWindowForFront()
       return
     }
     // A dashboard window in front takes its own commands (New Chat, Search, the sections…).
-    const front = BrowserWindow.getFocusedWindow()
-    if (front && !front.isDestroyed() && dashboardPages.has(front.webContents.id)) {
+    if (route === 'dashboard' && front) {
       front.webContents.send(IPC.menu, action)
       return
     }

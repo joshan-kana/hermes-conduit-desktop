@@ -305,6 +305,16 @@ build the handler for `conduit://` links; the installer itself does not
 change the default handler. Electron may also register a handler when the
 app starts.
 
+## Nix
+
+`flake.nix` builds the app from source for Linux (x86_64 and Arm64) and
+Apple silicon Macs with Nixpkgs' Electron, so a checkout or the repository
+can be run directly:
+
+    nix run github:kaishi00/hermes-conduit-desktop
+    nix build github:kaishi00/hermes-conduit-desktop   # ./result/bin/conduit-desktop
+    nix develop                                        # Node 22 and pnpm 10
+
 ## Checks
 
     pnpm typecheck

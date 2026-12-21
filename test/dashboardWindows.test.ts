@@ -209,6 +209,9 @@ describe('dashboard windows', () => {
   })
 })
 
+// These checks guard the source wiring (main/preload/renderer references and IPC names) that
+// joins the window, tray and notification helpers tested above; the decision logic itself is
+// exercised by the pure helper tests. A packaged Electron smoke test would cover registration.
 describe('several windows on one Hermes: the wiring', () => {
   const source = (path: string) => readFileSync(join(__dirname, '..', path), 'utf8')
   const main = source('src/main/index.ts')

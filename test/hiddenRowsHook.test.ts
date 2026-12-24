@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { renderHook, settle } from './hookHarness'
 import type { ChatMarks } from '../src/renderer/src/state/chatMarks'
@@ -85,5 +86,49 @@ describe('useHiddenRowReads (hermes-conduit#3594)', () => {
     rendered.rerender({ ...props, host: 'b', rows: [row('bot', 300_000)] })
     await settle()
     expect(http).toHaveBeenCalledTimes(3) // a, b, then b again for the new activity: not stopped
+  })
+
+  it('asks a running chat again until the host stops naming it, keeping nothing as read meanwhile (hermes-conduit#5359)', async () => {
+    vi.useFakeTimers()
+    try {
+      let running = ['bot']
+      const http = vi.fn(async (_m: 'POST', _p: string, _body?: unknown) => ({ ok: true, sessions: { bot: 90 }, running }))
+      const changes: ChatMarks[] = []
+      const update = (change: (m: ChatMarks) => ChatMarks) => changes.push(change(marks))
+      const rendered = renderHook(hook, { http, rows: [row('bot', 200_000)], host: 'a', update })
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      expect(http.mock.calls[0][2]).toEqual({ ids: ['bot'], hold_running: true })
+      expect(changes).toEqual([])
+      expect(rendered.result().get('default\tbot')).toEqual({ shownAt: 90, running: true })
+
+      running = []
+      await act(() => vi.advanceTimersByTimeAsync(15_000))
+      expect(http).toHaveBeenCalledTimes(2)
+      expect(changes[0].seen['default\tbot']).toBe(200_000)
+      expect(rendered.result().get('default\tbot')).toEqual({ shownAt: 90, running: false })
+
+      await act(() => vi.advanceTimersByTimeAsync(60_000))
+      expect(http).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops holding a chat when asking about it again fails (hermes-conduit#5359)', async () => {
+    vi.useFakeTimers()
+    try {
+      let fail = false
+      const http = vi.fn(async () => {
+        if (fail) throw Object.assign(new Error('timeout'), { code: 504 })
+        return { ok: true, sessions: { bot: 90 }, running: ['bot'] }
+      })
+      const rendered = renderHook(hook, { http, rows: [row('bot', 200_000)], host: 'a', update: () => undefined })
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      fail = true
+      await act(() => vi.advanceTimersByTimeAsync(15_000))
+      expect(rendered.result().has('default\tbot')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

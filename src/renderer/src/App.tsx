@@ -2963,10 +2963,6 @@ function Shell({
     for (const key of more?.skip ?? []) delete steps[key]
     return chatMenuItems(row, steps)
   }
-  // The open chat's header menu has the chat list row's lines, in its order (desktop issue 1244). Open Beside and Open in
-  // New Tab are skipped: the chat is the one on screen, and its tab or the column already shows it (`openRow` can have
-  // another id than `selected.id` when a resume took a different stored id, so this isn't left to an id comparison).
-  const headerMenu = openRow && section === 'chats' && !dockedChat ? menuItemsFor(openRow, { skip: ['openBeside', 'openInTab'], folder: chat.cwd }) : undefined
   // A chat in the Projects view (issue 1172): the menu its row has in the chat list, built from that row when the list
   // holds it, else from what the project lists (a Pin or Archive line only where the project's data says which it is).
   const projectChatMenu = (item: ProjectChat, projectId: string) => {
@@ -3743,6 +3739,11 @@ function Shell({
     [marks, list.rows, rowReads, runningIds, waitingIds]
   )
   drawnMarks.current = shownMarks
+  // The open chat's header menu has the chat list row's lines, in its order (desktop issue 1244). Open Beside and Open in
+  // New Tab are skipped: the chat is the one on screen, and its tab or the column already shows it (`openRow` can have
+  // another id than `selected.id` when a resume took a different stored id, so this isn't left to an id comparison).
+  // Built after `drawnMarks` holds this render's marks: its read line is worked out as it's built.
+  const headerMenu = openRow && section === 'chats' && !dockedChat ? menuItemsFor(openRow, { skip: ['openBeside', 'openInTab'], folder: chat.cwd }) : undefined
   const projectChatUnread = useCallback(
     (chat: ProjectChat) => projectChatUnreadIn(shownMarks, chat, list.rows, shownOpenId),
     [shownMarks, list.rows, shownOpenId]

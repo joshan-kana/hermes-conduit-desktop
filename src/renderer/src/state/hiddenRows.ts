@@ -131,11 +131,13 @@ export function useHiddenRowReads(
     setReads(current => (current.size ? new Map() : current))
   }, [host, connected])
 
+  // An interval keyed on whether one runs, not a timeout per answer: busy chats' answers would keep putting it off.
+  const anyRunning = !!rows?.some(row => reads.get(markKey(row))?.running)
   useEffect(() => {
-    if (!Array.from(reads.values()).some(read => read.running)) return
-    const timer = window.setTimeout(() => setPoll(count => count + 1), RUNNING_POLL_MS)
-    return () => window.clearTimeout(timer)
-  }, [reads, poll])
+    if (!anyRunning) return
+    const timer = window.setInterval(() => setPoll(count => count + 1), RUNNING_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [anyRunning])
 
   useEffect(() => {
     if (!connected || unserved.current || !rows?.length) return
@@ -167,6 +169,8 @@ export function useHiddenRowReads(
                 const next = new Map(current)
                 for (const row of batch) {
                   if (row.id in visible) next.set(markKey(row), { shownAt: visible[row.id], running: running.has(row.id) })
+                  // The host couldn't tell about this one: nothing to hold it by.
+                  else next.delete(markKey(row))
                 }
                 return next
               })

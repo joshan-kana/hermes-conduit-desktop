@@ -53,6 +53,13 @@ export interface RowRead {
 }
 
 /**
+ * When the row was last seen: here, or on another device (Hermes' watermark, issue 3492). The time this computer
+ * was set up stands in for a look only where Hermes has no read of its own to go by, as in isUnread.
+ */
+const lastSeen = (marks: ChatMarks, row: ChatRow): number =>
+  Math.max(marks.seen[markKey(row)] ?? (row.unread && row.readAt ? 0 : marks.baseline), row.readAt ?? 0)
+
+/**
  * The marks to draw from while turns run: a running chat's progress notes move its activity and Hermes' flag, so
  * its dot goes only by the newest row the host shows outside that turn (hermes-conduit#5359). `working` and
  * `waiting` are the live registry's chat ids. For drawing only: reads are worked out from the marks themselves.
@@ -69,10 +76,8 @@ export function holdRunningTurns(
     const key = markKey(row)
     const read = reads.get(key)
     if (!read || row.readAt === 0 || waiting.has(row.id) || !(read.running || working.has(row.id))) continue
-    // The baseline stands in for a look only where Hermes has no read of its own, as in isUnread.
-    const seenAt = Math.max(marks.seen[key] ?? (row.unread && row.readAt ? 0 : marks.baseline), row.readAt ?? 0)
     held = held ?? {}
-    held[key] = read.shownAt !== null && read.shownAt * 1000 > seenAt
+    held[key] = read.shownAt !== null && read.shownAt * 1000 > lastSeen(marks, row)
   }
   return held ? { ...marks, held } : marks
 }
@@ -89,8 +94,7 @@ export function readHiddenOnly(marks: ChatMarks, rows: ChatRow[], visible: Recor
     const key = markKey(row)
     if (marks.unread.includes(key)) continue
     const at = visible[row.id]
-    // A read on another device (Hermes' watermark, issue 3492) counts as a look too.
-    const seenAt = Math.max(marks.seen[key] ?? marks.baseline, row.readAt ?? 0)
+    const seenAt = lastSeen(marks, row)
     if (at !== null && at * 1000 > seenAt) continue
     if ((row.activeAt ?? 0) <= seenAt) continue
     seen = seen ?? { ...marks.seen }

@@ -91,6 +91,17 @@ describe('a running turn (hermes-conduit#5359)', () => {
     expect(isUnread(holdRunningTurns(fresh, [untracked], reads(150, true), none, none), untracked)).toBe(false)
   })
 
+  it('keeps that reply unread once the turn ends without showing anything new', () => {
+    const fresh: ChatMarks = { ...marks({}), baseline: 200_000 }
+    const replied = row('bot', 300_000, { unread: true, readAt: 100_000 })
+    expect(isUnread(readHiddenOnly(fresh, [replied], { bot: 150 }), replied)).toBe(true)
+    // Read elsewhere after the reply, or never tracked by Hermes: only hidden rows are new, so it reads.
+    const readSince = row('bot', 300_000, { unread: true, readAt: 160_000 })
+    expect(isUnread(readHiddenOnly(fresh, [readSince], { bot: 150 }), readSince)).toBe(false)
+    const untracked = row('bot', 300_000)
+    expect(isUnread(readHiddenOnly(fresh, [untracked], { bot: 150 }), untracked)).toBe(false)
+  })
+
   it('holds nothing for a chat waiting on the user, or one the host has not answered for', () => {
     expect(holdRunningTurns(before, [noted], reads(90, true), none, new Set(['bot']))).toBe(before)
     expect(holdRunningTurns(before, [noted], new Map(), new Set(['bot']), none)).toBe(before)

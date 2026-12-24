@@ -80,6 +80,17 @@ describe('a running turn (hermes-conduit#5359)', () => {
     expect(isUnread(holdRunningTurns(before, [elsewhere], reads(null, true), none, none), elsewhere)).toBe(true)
   })
 
+  it('keeps a reply Hermes flags lit when it came before this computer was set up', () => {
+    // Read elsewhere at 100 s, replied at 150 s; this computer's baseline is 200 s.
+    const fresh: ChatMarks = { ...marks({}), baseline: 200_000 }
+    const replied = row('bot', 300_000, { unread: true, readAt: 100_000 })
+    expect(isUnread(holdRunningTurns(fresh, [replied], reads(150, true), none, none), replied)).toBe(true)
+    // Nothing since that read but this turn's notes: held. Never tracked by Hermes: the baseline stands in.
+    expect(isUnread(holdRunningTurns(fresh, [replied], reads(90, true), none, none), replied)).toBe(false)
+    const untracked = row('bot', 300_000)
+    expect(isUnread(holdRunningTurns(fresh, [untracked], reads(150, true), none, none), untracked)).toBe(false)
+  })
+
   it('holds nothing for a chat waiting on the user, or one the host has not answered for', () => {
     expect(holdRunningTurns(before, [noted], reads(90, true), none, new Set(['bot']))).toBe(before)
     expect(holdRunningTurns(before, [noted], new Map(), new Set(['bot']), none)).toBe(before)

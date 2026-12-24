@@ -69,7 +69,8 @@ export function holdRunningTurns(
     const key = markKey(row)
     const read = reads.get(key)
     if (!read || row.readAt === 0 || waiting.has(row.id) || !(read.running || working.has(row.id))) continue
-    const seenAt = Math.max(marks.seen[key] ?? marks.baseline, row.readAt ?? 0)
+    // The baseline stands in for a look only where Hermes has no read of its own, as in isUnread.
+    const seenAt = Math.max(marks.seen[key] ?? (row.unread && row.readAt ? 0 : marks.baseline), row.readAt ?? 0)
     held = held ?? {}
     held[key] = read.shownAt !== null && read.shownAt * 1000 > seenAt
   }

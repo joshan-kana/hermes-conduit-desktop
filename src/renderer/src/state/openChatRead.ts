@@ -85,7 +85,8 @@ export function useOpenChatRead(
       const unread = drawsUnread ? drawsUnread(row) : isUnread(marks, row)
       if (openId && openKey === markKey(row)) kept.current = unread ? null : { openId, key: openKey }
       updateMarks(current => (unread ? markRead(current, row) : markUnread(current, row)))
-      if (unread ? readNeedsSharing(row) : !row.unread) writeUnread(row, !unread)
+      // A row Hermes flags for activity alone can draw read (a running turn's held dot): the mark still goes out.
+      if (unread ? readNeedsSharing(row) : !row.unread || row.readAt !== 0) writeUnread(row, !unread)
     },
     [marks, openId, openKey, updateMarks, writeUnread, drawsUnread]
   )
